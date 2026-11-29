@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
 	"github.com/futuretea/yunxiao-mcp-server/pkg/core/config"
@@ -80,9 +81,18 @@ func bindFlags(v *viper.Viper, cmd *cobra.Command) error {
 		"request_timeout_seconds":  "request-timeout-seconds",
 	}
 
-	for key, flag := range bindings {
-		if err := v.BindPFlag(key, cmd.Flags().Lookup(flag)); err != nil {
-			return fmt.Errorf("bind flag %s: %w", flag, err)
+	return bindConfigFlags(v, cmd.Flags(), bindings)
+}
+
+func bindConfigFlags(v *viper.Viper, flags *pflag.FlagSet, bindings map[string]string) error {
+	for key, name := range bindings {
+		flag := flags.Lookup(name)
+		if err := v.BindPFlag(key, flag); err != nil {
+			return fmt.Errorf("bind flag %s: %w", name, err)
+		}
+		if list, ok := flag.Value.(pflag.SliceValue); ok && flag.Changed {
+			// Viper's CSV round trip represents both [] and [""] as "[]".
+			v.Set(key, list.GetSlice())
 		}
 	}
 	return nil
@@ -116,12 +126,7 @@ func bindYunxiaoMCPFlags(v *viper.Viper, cmd *cobra.Command) error {
 		"log_level":    "log-level",
 	}
 
-	for key, flag := range bindings {
-		if err := v.BindPFlag(key, cmd.Flags().Lookup(flag)); err != nil {
-			return fmt.Errorf("bind flag %s: %w", flag, err)
-		}
-	}
-	return nil
+	return bindConfigFlags(v, cmd.Flags(), bindings)
 }
 
 func runServer(ctx context.Context, cfgFile string, streams IOStreams, v *viper.Viper) error {

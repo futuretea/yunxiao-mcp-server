@@ -122,6 +122,10 @@ disabled_domains: []       # blacklist specific domains
 request_timeout_seconds: 30
 ```
 
+The four tool and domain filters trim names and ignore blank entries in a list that contains a name. A nonempty list of only blank entries fails validation. For example, `disabled_tools: [" "]` or `YUNXIAO_MCP_DISABLED_TOOLS=,` produces `disabled_tools contains no names`.
+
+Use `[]` in YAML for an empty filter. An empty environment variable keeps the YAML value. An explicit empty flag such as `--disabled-tools=` clears the filter.
+
 ### Per-request tokens
 
 For multi-tenant scenarios, pass the token via HTTP header or query parameter:

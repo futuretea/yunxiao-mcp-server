@@ -96,12 +96,7 @@ func bindYunxiaoCLIFlags(v *viper.Viper, cmd *cobra.Command) error {
 		"request_timeout_seconds":  "request-timeout-seconds",
 	}
 
-	for key, flag := range bindings {
-		if err := v.BindPFlag(key, flags.Lookup(flag)); err != nil {
-			return fmt.Errorf("bind flag %s: %w", flag, err)
-		}
-	}
-	return nil
+	return bindConfigFlags(v, flags, bindings)
 }
 
 func loadYunxiaoCLIConfig(cmd *cobra.Command, cfgFile string, v *viper.Viper) (*config.StaticConfig, error) {
