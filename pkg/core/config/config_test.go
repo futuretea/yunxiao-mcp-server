@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -200,29 +201,27 @@ func TestValidateRejectsInvalidURLScheme(t *testing.T) {
 	}
 }
 
-func TestLoadConfigBlankFilterEnvPreservesFile(t *testing.T) {
-	t.Setenv("YUNXIAO_MCP_ENABLED_TOOLS", " ")
-	t.Setenv("YUNXIAO_MCP_DISABLED_TOOLS", ",")
-	t.Setenv("YUNXIAO_MCP_ENABLED_DOMAINS", " , ")
-	t.Setenv("YUNXIAO_MCP_DISABLED_DOMAINS", " ")
-
-	configPath := writeFilterConfig(t)
-	cfg, err := LoadConfig(configPath, viper.New())
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
+func TestLoadConfigRejectsBlankFilters(t *testing.T) {
+	fields := []string{"enabled_tools", "disabled_tools", "enabled_domains", "disabled_domains"}
+	for _, field := range fields {
+		t.Setenv("YUNXIAO_MCP_"+strings.ToUpper(field), "")
 	}
-
-	if got, want := cfg.EnabledTools, []string{"get_current_user"}; !equalStrings(got, want) {
-		t.Fatalf("EnabledTools = %#v, want %#v", got, want)
-	}
-	if got, want := cfg.DisabledTools, []string{"list_organizations"}; !equalStrings(got, want) {
-		t.Fatalf("DisabledTools = %#v, want %#v", got, want)
-	}
-	if got, want := cfg.EnabledDomains, []string{"platform"}; !equalStrings(got, want) {
-		t.Fatalf("EnabledDomains = %#v, want %#v", got, want)
-	}
-	if got, want := cfg.DisabledDomains, []string{"codeup"}; !equalStrings(got, want) {
-		t.Fatalf("DisabledDomains = %#v, want %#v", got, want)
+	for _, field := range fields {
+		t.Run(field+"/yaml", func(t *testing.T) {
+			path := writeFilterConfig(t, field+`: ["", "  "]`)
+			_, err := LoadConfig(path, nil)
+			if err == nil || err.Error() != field+" contains no names" {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+		})
+		t.Run(field+"/env", func(t *testing.T) {
+			path := writeFilterConfig(t, filterYAML)
+			t.Setenv("YUNXIAO_MCP_"+strings.ToUpper(field), " ,\t,")
+			_, err := LoadConfig(path, nil)
+			if err == nil || err.Error() != field+" contains no names" {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+		})
 	}
 }
 
@@ -232,7 +231,7 @@ func TestLoadConfigEmptyFilterEnvPreservesFile(t *testing.T) {
 	t.Setenv("YUNXIAO_MCP_ENABLED_DOMAINS", "")
 	t.Setenv("YUNXIAO_MCP_DISABLED_DOMAINS", "")
 
-	cfg, err := LoadConfig(writeFilterConfig(t), viper.New())
+	cfg, err := LoadConfig(writeFilterConfig(t, filterYAML), viper.New())
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
@@ -245,10 +244,10 @@ func TestLoadConfigEmptyFilterEnvPreservesFile(t *testing.T) {
 }
 
 func TestLoadConfigNamedFilterEnvOverridesFile(t *testing.T) {
-	t.Setenv("YUNXIAO_MCP_DISABLED_TOOLS", " get_current_user ")
+	t.Setenv("YUNXIAO_MCP_DISABLED_TOOLS", ", get_current_user ,")
 	t.Setenv("YUNXIAO_MCP_ENABLED_DOMAINS", "projex")
 
-	cfg, err := LoadConfig(writeFilterConfig(t), viper.New())
+	cfg, err := LoadConfig(writeFilterConfig(t, filterYAML), viper.New())
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
@@ -263,10 +262,7 @@ func TestLoadConfigNamedFilterEnvOverridesFile(t *testing.T) {
 	}
 }
 
-func writeFilterConfig(t *testing.T) string {
-	t.Helper()
-	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	content := []byte(`
+const filterYAML = `
 enabled_tools:
   - get_current_user
 disabled_tools:
@@ -275,8 +271,12 @@ enabled_domains:
   - platform
 disabled_domains:
   - codeup
-`)
-	if err := os.WriteFile(configPath, content, 0o600); err != nil {
+`
+
+func writeFilterConfig(t *testing.T, content string) string {
+	t.Helper()
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	return configPath
@@ -284,13 +284,13 @@ disabled_domains:
 
 func TestBlankOnlyKeepsExplicitEmptyDistinct(t *testing.T) {
 	if BlankOnly(nil) || BlankOnly([]string{}) {
-		t.Fatal("empty list is an explicit clear, not a blank override")
+		t.Fatal("empty lists should be valid")
 	}
 	if !BlankOnly([]string{" ", "\t", ""}) {
-		t.Fatal("nonempty all-blank list should be a blank override")
+		t.Fatal("expected a nonempty list of blank names")
 	}
 	if BlankOnly([]string{" get_current_user ", ""}) {
-		t.Fatal("a named entry is not a blank override")
+		t.Fatal("a list with a name should be valid")
 	}
 }
 
@@ -307,18 +307,22 @@ func equalStrings(got, want []string) bool {
 }
 
 func TestLoadConfigNormalizesToolFilters(t *testing.T) {
-	v := viper.New()
-	v.Set("enabled_tools", []string{" get_current_user ", "", "list_organizations"})
+	t.Setenv("YUNXIAO_MCP_ENABLED_TOOLS", "")
+	t.Setenv("YUNXIAO_MCP_DISABLED_TOOLS", "")
+	path := writeFilterConfig(t, `
+enabled_tools: [" get_current_user ", "", "list_organizations"]
+disabled_tools: []
+`)
 
-	cfg, err := LoadConfig("", v)
+	cfg, err := LoadConfig(path, nil)
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
 
-	if len(cfg.EnabledTools) != 2 {
-		t.Fatalf("EnabledTools = %#v", cfg.EnabledTools)
+	if len(cfg.DisabledTools) != 0 {
+		t.Fatalf("DisabledTools = %#v, want an empty list", cfg.DisabledTools)
 	}
-	if cfg.EnabledTools[0] != "get_current_user" || cfg.EnabledTools[1] != "list_organizations" {
+	if !equalStrings(cfg.EnabledTools, []string{"get_current_user", "list_organizations"}) {
 		t.Fatalf("EnabledTools = %#v", cfg.EnabledTools)
 	}
 }

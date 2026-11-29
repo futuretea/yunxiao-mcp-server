@@ -171,6 +171,10 @@ printf '{"page":1}' | YUNXIAO_MCP_ACCESS_TOKEN=<your-token> ./bin/yunxiao tools 
 ./bin/yunxiao mcp --config config.example.yaml
 ```
 
+四个工具和领域过滤项都会去掉名称两端的空白。列表中有名称时会忽略空白项。非空列表中所有项都是空白时，配置加载失败。例如，`disabled_tools: [" "]` 和 `YUNXIAO_MCP_DISABLED_TOOLS=,` 都会报 `disabled_tools contains no names`。
+
+YAML 中用 `[]` 表示空列表。环境变量为空时保留 YAML 的值。显式传入空参数（如 `--disabled-tools=`）会清空该过滤项。
+
 ### 按请求切换 Token（HTTP/SSE）
 
 ```bash

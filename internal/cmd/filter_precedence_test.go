@@ -3,111 +3,100 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestCLIBlankFiltersDoNotReexposeYAML(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	content := []byte(`
-read_only: true
-compact: true
-disabled_tools:
-  - get_current_user
-enabled_domains:
-  - platform
-`)
-	if err := os.WriteFile(configPath, content, 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-
+func TestCLIFilterPrecedence(t *testing.T) {
+	path := cliFilterConfig(t)
 	tests := []struct {
-		name       string
-		args       []string
-		env        map[string]string
-		wantUser   bool
-		wantDomain string
+		name              string
+		args              []string
+		wantUser          bool
+		wantOrganizations bool
+		onlyPlatform      bool
 	}{
-		{
-			name:       "file",
-			wantUser:   false,
-			wantDomain: "platform",
-		},
-		{
-			name:       "empty env preserves file",
-			env:        map[string]string{"YUNXIAO_MCP_DISABLED_TOOLS": "", "YUNXIAO_MCP_ENABLED_DOMAINS": ""},
-			wantUser:   false,
-			wantDomain: "platform",
-		},
-		{
-			name:       "blank env preserves file",
-			env:        map[string]string{"YUNXIAO_MCP_DISABLED_TOOLS": " ", "YUNXIAO_MCP_ENABLED_DOMAINS": ","},
-			wantUser:   false,
-			wantDomain: "platform",
-		},
-		{
-			name:       "explicit empty flags clear file",
-			args:       []string{"--disabled-tools=", "--enable-domains="},
-			wantUser:   true,
-			wantDomain: "",
-		},
-		{
-			name:       "blank flags preserve file",
-			args:       []string{"--disabled-tools= ", "--enable-domains=,"},
-			wantUser:   false,
-			wantDomain: "platform",
-		},
+		{name: "empty environment keeps file", wantOrganizations: true, onlyPlatform: true},
+		{name: "explicit empty flags clear file", args: []string{"--disabled-tools=", "--enable-domains="}, wantUser: true, wantOrganizations: true},
+		{name: "mixed flags override file", args: []string{"--disabled-tools=, list_organizations ,", "--enable-domains= , platform ,"}, wantUser: true, onlyPlatform: true},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("YUNXIAO_MCP_ENABLED_TOOLS", "")
-			t.Setenv("YUNXIAO_MCP_DISABLED_TOOLS", "")
-			t.Setenv("YUNXIAO_MCP_ENABLED_DOMAINS", "")
-			t.Setenv("YUNXIAO_MCP_DISABLED_DOMAINS", "")
-			for key, value := range tt.env {
-				t.Setenv(key, value)
+			summaries, err := listCLITools(t, path, tt.args...)
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
 			}
-
-			names, domains := listCLITools(t, configPath, tt.args)
-			_, hasUser := names["get_current_user"]
-			if hasUser != tt.wantUser {
-				t.Fatalf("get_current_user present = %v, want %v", hasUser, tt.wantUser)
+			names := make(map[string]bool)
+			domains := make(map[string]bool)
+			for _, tool := range summaries {
+				names[tool.Name] = true
+				domains[tool.Domain] = true
 			}
-			if tt.wantDomain == "" {
-				if _, onlyPlatform := domains["platform"]; onlyPlatform && len(domains) == 1 {
-					t.Fatal("explicit empty domain flag should clear the platform allowlist")
-				}
-				return
+			if got := names["get_current_user"]; got != tt.wantUser {
+				t.Fatalf("get_current_user present = %v, want %v", got, tt.wantUser)
 			}
-			if len(domains) != 1 || !domains[tt.wantDomain] {
-				t.Fatalf("domains = %#v, want only %s", domains, tt.wantDomain)
+			if got := names["list_organizations"]; got != tt.wantOrganizations {
+				t.Fatalf("list_organizations present = %v, want %v", got, tt.wantOrganizations)
+			}
+			if (len(domains) == 1 && domains["platform"]) != tt.onlyPlatform {
+				t.Fatalf("domains = %v, want only platform = %v", domains, tt.onlyPlatform)
 			}
 		})
 	}
 }
 
-func listCLITools(t *testing.T, configPath string, extra []string) (map[string]bool, map[string]bool) {
-	t.Helper()
-	var out, errOut bytes.Buffer
-	command := NewYunxiaoCLI(IOStreams{Out: &out, ErrOut: &errOut})
-	args := append([]string{"--config", configPath}, extra...)
-	args = append(args, "tools", "list", "--json")
-	command.SetArgs(args)
-	if err := command.Execute(); err != nil {
-		t.Fatalf("Execute() error = %v\nstderr=%s", err, errOut.String())
+func TestCLIRejectsBlankFilters(t *testing.T) {
+	path := cliFilterConfig(t)
+	for _, tc := range []struct{ arg, field string }{
+		{`--enabled-tools=""`, "enabled_tools"},
+		{"--disabled-tools= ", "disabled_tools"},
+		{"--enable-domains=,", "enabled_domains"},
+		{"--disable-domains= ,\t", "disabled_domains"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			_, err := listCLITools(t, path, tc.arg)
+			if want := tc.field + " contains no names"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Execute(%q) error = %v, want %q", tc.arg, err, want)
+			}
+		})
 	}
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv("YUNXIAO_MCP_DISABLED_TOOLS", " ")
+		_, err := listCLITools(t, path)
+		if err == nil || !strings.Contains(err.Error(), "disabled_tools contains no names") {
+			t.Fatalf("unexpected validation result: %v", err)
+		}
+	})
+}
 
+func cliFilterConfig(t *testing.T) string {
+	t.Helper()
+	for _, name := range []string{"ENABLED_TOOLS", "DISABLED_TOOLS", "ENABLED_DOMAINS", "DISABLED_DOMAINS"} {
+		t.Setenv("YUNXIAO_MCP_"+name, "")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := []byte("disabled_tools: [get_current_user]\nenabled_domains: [platform]\n")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func listCLITools(t *testing.T, configPath string, flags ...string) ([]toolSummary, error) {
+	t.Helper()
+	var out bytes.Buffer
+	command := NewYunxiaoCLI(IOStreams{Out: &out, ErrOut: io.Discard})
+	args := append([]string{"--config", configPath}, flags...)
+	command.SetArgs(append(args, "tools", "list", "--json"))
+	if err := command.Execute(); err != nil {
+		return nil, err
+	}
 	var summaries []toolSummary
 	if err := json.Unmarshal(out.Bytes(), &summaries); err != nil {
 		t.Fatalf("unmarshal stdout: %v\n%s", err, out.String())
 	}
-	names := make(map[string]bool, len(summaries))
-	domains := make(map[string]bool)
-	for _, summary := range summaries {
-		names[summary.Name] = true
-		domains[summary.Domain] = true
-	}
-	return names, domains
+	return summaries, nil
 }

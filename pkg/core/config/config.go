@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -50,6 +49,19 @@ func (c *StaticConfig) Validate() error {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return fmt.Errorf("base_url scheme must be http or https, got %q", parsed.Scheme)
 	}
+	for _, filter := range []struct {
+		field string
+		names []string
+	}{
+		{"enabled_tools", c.EnabledTools},
+		{"disabled_tools", c.DisabledTools},
+		{"enabled_domains", c.EnabledDomains},
+		{"disabled_domains", c.DisabledDomains},
+	} {
+		if BlankOnly(filter.names) {
+			return fmt.Errorf("%s contains no names", filter.field)
+		}
+	}
 	return nil
 }
 
@@ -66,9 +78,6 @@ func LoadConfig(configPath string, v *viper.Viper) (*StaticConfig, error) {
 	if v == nil {
 		v = viper.New()
 	}
-	restoreBlankFilterEnv := suppressBlankFilterEnv()
-	defer restoreBlankFilterEnv()
-
 	defaults := map[string]any{
 		"port":                     0,
 		"sse_base_url":             "",
@@ -109,14 +118,13 @@ func LoadConfig(configPath string, v *viper.Viper) (*StaticConfig, error) {
 
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	cfg.EnabledTools = normalizeStringSlice(cfg.EnabledTools)
 	cfg.DisabledTools = normalizeStringSlice(cfg.DisabledTools)
 	cfg.EnabledDomains = normalizeStringSlice(cfg.EnabledDomains)
 	cfg.DisabledDomains = normalizeStringSlice(cfg.DisabledDomains)
-
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
 	return cfg, nil
 }
 
@@ -148,7 +156,6 @@ func normalizeStringSlice(values []string) []string {
 }
 
 // BlankOnly reports whether values is a present list whose entries are all empty after trimming.
-// A nil or empty list is an explicit clear, not a blank override.
 func BlankOnly(values []string) bool {
 	if len(values) == 0 {
 		return false
@@ -159,34 +166,4 @@ func BlankOnly(values []string) bool {
 		}
 	}
 	return true
-}
-
-func blankCommaSeparated(value string) bool {
-	if value == "" {
-		return false
-	}
-	return BlankOnly(strings.Split(value, ","))
-}
-
-func suppressBlankFilterEnv() func() {
-	keys := []string{
-		"YUNXIAO_MCP_ENABLED_TOOLS",
-		"YUNXIAO_MCP_DISABLED_TOOLS",
-		"YUNXIAO_MCP_ENABLED_DOMAINS",
-		"YUNXIAO_MCP_DISABLED_DOMAINS",
-	}
-	restored := make(map[string]string, len(keys))
-	for _, key := range keys {
-		value, ok := os.LookupEnv(key)
-		if !ok || !blankCommaSeparated(value) {
-			continue
-		}
-		restored[key] = value
-		_ = os.Unsetenv(key)
-	}
-	return func() {
-		for key, value := range restored {
-			_ = os.Setenv(key, value)
-		}
-	}
 }
